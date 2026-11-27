@@ -761,8 +761,7 @@ pub fn start_audio_thread(
                     ftz_daz_initialized = true;
                 }
 
-                for frame in data.chunks_mut(channels) {
-                    while let Ok(msg) = rx.try_recv() {
+                while let Ok(msg) = rx.try_recv() {
                         match msg {
                             AudioMessage::TrackNoteOn { track_id, freq, vel } => {
                                 if track_id < mixer.tracks.len() {
@@ -1585,6 +1584,7 @@ pub fn start_audio_thread(
                         }
                     }
 
+                for frame in data.chunks_mut(channels) {
                     let (track_outs, (sample_l, sample_r)) = mixer.process_detailed();
                     ui_handle.record_audio_frame(track_outs, sample_l, sample_r);
                     if channels >= 2 {

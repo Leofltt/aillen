@@ -181,54 +181,7 @@ impl Mixer {
 
     /// Processes and sums a single stereo output sample frame across all tracks, applying return delay, return reverb, master volume, master filter, and master waveloss.
     pub fn process(&mut self) -> (f32, f32) {
-        let num_tracks = self.tracks.len().min(MAX_TRACKS);
-
-        // 1. Gather sidechain signals into pre-allocated scratch buffer
-        for i in 0..num_tracks {
-            self.sidechain_scratch[i] = match self.tracks[i].sidechain_source {
-                Some(src_idx) if src_idx < self.tracks.len() => self.tracks[src_idx].prev_out,
-                _ => (0.0, 0.0),
-            };
-        }
-
-        // 2. Process all tracks
-        let mut out_l = 0.0;
-        let mut out_r = 0.0;
-        let mut send_delay_l = 0.0;
-        let mut send_delay_r = 0.0;
-        let mut send_reverb_l = 0.0;
-        let mut send_reverb_r = 0.0;
-
-        for i in 0..num_tracks {
-            let (sc_l, sc_r) = self.sidechain_scratch[i];
-            let (track_l, track_r) = self.tracks[i].process(sc_l, sc_r);
-            out_l += track_l;
-            out_r += track_r;
-            send_delay_l += track_l * self.tracks[i].send_delay;
-            send_delay_r += track_r * self.tracks[i].send_delay;
-            send_reverb_l += track_l * self.tracks[i].send_reverb;
-            send_reverb_r += track_r * self.tracks[i].send_reverb;
-        }
-
-        // 3. Process return delay and return reverb tracks (100% wet)
-        let (delay_l, delay_r) = self.return_delay.process_stereo(send_delay_l, send_delay_r);
-        let (raw_reverb_l, raw_reverb_r) = self.return_reverb.process_stereo(send_reverb_l, send_reverb_r);
-        // High-pass filter return reverb (<120 Hz) to keep low-end/sub-bass tight and clean
-        let reverb_l = self.return_reverb_hp_l.process(raw_reverb_l);
-        let reverb_r = self.return_reverb_hp_r.process(raw_reverb_r);
-
-        // Sum dry signals with return tracks output
-        let master_in_l = (out_l + delay_l + reverb_l) * self.master_volume;
-        let master_in_r = (out_r + delay_r + reverb_r) * self.master_volume;
-
-        let filt_l = self.master_filter_l.process(master_in_l);
-        let filt_r = self.master_filter_r.process(master_in_r);
-
-        let (final_l, final_r) = (
-            self.master_waveloss_l.process(filt_l),
-            self.master_waveloss_r.process(filt_r),
-        );
-        self.master_limiter.process_stereo(final_l, final_r)
+        self.process_detailed().1
     }
 
     /// Processes a single frame and returns both per-track outputs (as a zero-alloc slice) and the final master output.

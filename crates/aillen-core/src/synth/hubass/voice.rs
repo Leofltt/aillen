@@ -48,6 +48,7 @@ pub struct HubassVoice {
     note_duration_samples: Option<usize>,
     samples_played: usize,
     control_counter: usize,
+    glide_coeff: f32,
 }
 
 impl HubassVoice {
@@ -95,6 +96,7 @@ impl HubassVoice {
             note_duration_samples: None,
             samples_played: 0,
             control_counter: 0,
+            glide_coeff: 1.0 - (-1.0 / (0.05 * sample_rate)).exp(),
         }
     }
 
@@ -159,8 +161,7 @@ impl HubassVoice {
         let lfo1_val = self.lfo1.process();
 
         // Fast pitch slide / glide (Portamento) for hoover sweep feel
-        let glide_coeff = 1.0 - (-1.0 / (0.05 * self.sample_rate)).exp();
-        self.current_frequency += (self.base_frequency - self.current_frequency) * glide_coeff;
+        self.current_frequency += (self.base_frequency - self.current_frequency) * self.glide_coeff;
 
         // Apply LFO Pitch Modulation
         let pitch_mod = self.patch.lfo1_pitch_depth * lfo1_val * 20.0;

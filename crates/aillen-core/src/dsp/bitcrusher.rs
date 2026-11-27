@@ -9,15 +9,20 @@ pub struct Bitcrusher {
 
     sample_count: usize,
     held_sample: f32,
+    last_bits: f32,
+    cached_steps: f32,
 }
 
 impl Bitcrusher {
     pub fn new(bits: f32, downsample: usize) -> Self {
+        let clamped_bits = bits.clamp(1.0, 16.0);
         Self {
-            bits: bits.clamp(1.0, 16.0),
+            bits: clamped_bits,
             downsample: downsample.max(1),
             sample_count: 0,
             held_sample: 0.0,
+            last_bits: clamped_bits,
+            cached_steps: 2.0_f32.powf(clamped_bits),
         }
     }
 
@@ -35,6 +40,8 @@ impl Default for Bitcrusher {
             downsample: 1,
             sample_count: 0,
             held_sample: 0.0,
+            last_bits: 16.0,
+            cached_steps: 65536.0,
         }
     }
 }
@@ -56,8 +63,11 @@ impl AudioProcessor for Bitcrusher {
 
         // 2. Bit Depth Quantization
         if self.bits < 15.99 {
-            let steps = 2.0_f32.powf(self.bits.clamp(1.0, 16.0));
-            (sampled * steps).round() / steps
+            if (self.bits - self.last_bits).abs() > 1e-6 {
+                self.cached_steps = 2.0_f32.powf(self.bits.clamp(1.0, 16.0));
+                self.last_bits = self.bits;
+            }
+            (sampled * self.cached_steps).round() / self.cached_steps
         } else {
             sampled
         }

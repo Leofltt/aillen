@@ -48,12 +48,19 @@ impl AmRingMod {
 
     /// Processes a single frame of audio with an external sidechain signal.
     pub fn process_sidechain(&mut self, input: f32, sidechain: f32) -> f32 {
+        if self.depth.abs() < 1e-6 {
+            return if input.abs() < 1e-15 { 0.0 } else { input };
+        }
+
         // Get modulator signal in range [-1.0, 1.0] (or similar based on input)
         let modulator = match self.source {
             ModulationSource::Sine => {
                 let val = self.phase.sin();
                 let phase_step = (2.0 * PI * self.frequency) / self.sample_rate;
-                self.phase = (self.phase + phase_step) % (2.0 * PI);
+                self.phase += phase_step;
+                while self.phase >= 2.0 * PI {
+                    self.phase -= 2.0 * PI;
+                }
                 val
             }
             ModulationSource::SelfMod => {

@@ -282,11 +282,18 @@ impl SamplerVoice {
 
     /// Generates a single stereo frame of sample playback.
     pub fn process(&mut self) -> (f32, f32) {
-        let buffer = match &self.sample_buffer {
-            Some(b) if self.active => Arc::clone(b),
-            _ => return (0.0, 0.0),
+        if !self.active {
+            return (0.0, 0.0);
+        }
+        let Some(buffer) = self.sample_buffer.take() else {
+            return (0.0, 0.0);
         };
+        let out = self.process_with_buffer(&buffer);
+        self.sample_buffer = Some(buffer);
+        out
+    }
 
+    fn process_with_buffer(&mut self, buffer: &SampleBuffer) -> (f32, f32) {
         let data = &buffer.data;
         let channels = buffer.channels;
         let original_sample_rate = buffer.sample_rate;

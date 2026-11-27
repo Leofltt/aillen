@@ -21,11 +21,10 @@ pub struct StereoReverb {
     write_pos_3: usize,
     write_pos_4: usize,
 
-    // Tone shaping filters in feedback loop
-    lp_filter_l: BiquadFilter,
-    lp_filter_r: BiquadFilter,
-    hp_filter_l: BiquadFilter,
-    hp_filter_r: BiquadFilter,
+    // Tone shaping filters in feedback loop (one LP/HP pair per FDN delay line)
+    lp_filters: [BiquadFilter; 4],
+    hp_filters: [BiquadFilter; 4],
+    last_tone: f32,
 }
 
 impl StereoReverb {
@@ -37,10 +36,18 @@ impl StereoReverb {
         let len3 = (1523.0 * scale).round() as usize;
         let len4 = (1787.0 * scale).round() as usize;
 
-        let lp_l = BiquadFilter::new(sample_rate, 8000.0, 0.707, FilterType::LowPass);
-        let lp_r = BiquadFilter::new(sample_rate, 8000.0, 0.707, FilterType::LowPass);
-        let hp_l = BiquadFilter::new(sample_rate, 100.0, 0.707, FilterType::HighPass);
-        let hp_r = BiquadFilter::new(sample_rate, 100.0, 0.707, FilterType::HighPass);
+        let lp_filters = [
+            BiquadFilter::new(sample_rate, 8000.0, 0.707, FilterType::LowPass),
+            BiquadFilter::new(sample_rate, 8000.0, 0.707, FilterType::LowPass),
+            BiquadFilter::new(sample_rate, 8000.0, 0.707, FilterType::LowPass),
+            BiquadFilter::new(sample_rate, 8000.0, 0.707, FilterType::LowPass),
+        ];
+        let hp_filters = [
+            BiquadFilter::new(sample_rate, 100.0, 0.707, FilterType::HighPass),
+            BiquadFilter::new(sample_rate, 100.0, 0.707, FilterType::HighPass),
+            BiquadFilter::new(sample_rate, 100.0, 0.707, FilterType::HighPass),
+            BiquadFilter::new(sample_rate, 100.0, 0.707, FilterType::HighPass),
+        ];
 
         Self {
             size_time: 0.5,
@@ -56,15 +63,19 @@ impl StereoReverb {
             write_pos_3: 0,
             write_pos_4: 0,
 
-            lp_filter_l: lp_l,
-            lp_filter_r: lp_r,
-            hp_filter_l: hp_l,
-            hp_filter_r: hp_r,
+            lp_filters,
+            hp_filters,
+            last_tone: 0.0,
         }
     }
 
     /// Update filter cutoff parameters according to `tone` knob (-1.0 to 1.0).
     fn update_tone_filters(&mut self) {
+        if (self.tone - self.last_tone).abs() < 1e-6 {
+            return;
+        }
+        self.last_tone = self.tone;
+
         let t = self.tone.clamp(-1.0, 1.0);
 
         // Low-pass cutoff: -1.0 (Dark, 1200 Hz) -> 0.0 (8000 Hz) -> 1.0 (Bright, 18000 Hz)
@@ -81,10 +92,12 @@ impl StereoReverb {
             100.0 + t * (800.0 - 100.0)
         };
 
-        self.lp_filter_l.set_cutoff(lp_cutoff);
-        self.lp_filter_r.set_cutoff(lp_cutoff);
-        self.hp_filter_l.set_cutoff(hp_cutoff);
-        self.hp_filter_r.set_cutoff(hp_cutoff);
+        for lp in &mut self.lp_filters {
+            lp.set_cutoff(lp_cutoff);
+        }
+        for hp in &mut self.hp_filters {
+            hp.set_cutoff(hp_cutoff);
+        }
     }
 }
 
@@ -111,10 +124,10 @@ impl StereoProcessor for StereoReverb {
         let node4 = in_r + (d1 - d2 - d3 + d4) * 0.5 * feedback_gain;
 
         // Apply tone filtering on feedback signals
-        let filtered1 = self.hp_filter_l.process(self.lp_filter_l.process(node1));
-        let filtered2 = self.hp_filter_l.process(self.lp_filter_l.process(node2));
-        let filtered3 = self.hp_filter_r.process(self.lp_filter_r.process(node3));
-        let filtered4 = self.hp_filter_r.process(self.lp_filter_r.process(node4));
+        let filtered1 = self.hp_filters[0].process(self.lp_filters[0].process(node1));
+        let filtered2 = self.hp_filters[1].process(self.lp_filters[1].process(node2));
+        let filtered3 = self.hp_filters[2].process(self.lp_filters[2].process(node3));
+        let filtered4 = self.hp_filters[3].process(self.lp_filters[3].process(node4));
 
         // Write into delay lines
         self.delay_line_1[self.write_pos_1] = filtered1;

@@ -18,9 +18,23 @@ pub struct Compressor {
     
     // Internal envelope follower state
     envelope: f32,
+    // Cached attack/release coefficients
+    last_attack: f32,
+    last_release: f32,
+    att_coef: f32,
+    rel_coef: f32,
 }
 
 impl Compressor {
+    #[inline]
+    fn calc_coef(time_s: f32, sample_rate: f32) -> f32 {
+        if time_s > 0.0 {
+            (-1.0 / (time_s * sample_rate)).exp()
+        } else {
+            0.0
+        }
+    }
+
     /// Creates a new `Compressor` with default settings:
     /// - threshold: -24.0 dB
     /// - ratio: 1.0 (off/transparent by default)
@@ -28,37 +42,46 @@ impl Compressor {
     /// - release: 0.1 seconds (100ms)
     /// - makeup_gain: 0.0 dB
     pub fn new(sample_rate: f32) -> Self {
+        let attack = 0.01;
+        let release = 0.1;
         Self {
             sample_rate,
             threshold: -24.0,
             ratio: 1.0,
-            attack: 0.01,
-            release: 0.1,
+            attack,
+            release,
             makeup_gain: 0.0,
             envelope: 0.0,
+            last_attack: attack,
+            last_release: release,
+            att_coef: Self::calc_coef(attack, sample_rate),
+            rel_coef: Self::calc_coef(release, sample_rate),
         }
     }
 
     /// Processes a single frame of audio with an external sidechain signal.
     pub fn process_sidechain(&mut self, input: f32, sidechain: f32) -> f32 {
-        // Calculate attack/release time constants
-        let att_coef = if self.attack > 0.0 {
-            (-1.0 / (self.attack * self.sample_rate)).exp()
-        } else {
-            0.0
-        };
-        let rel_coef = if self.release > 0.0 {
-            (-1.0 / (self.release * self.sample_rate)).exp()
-        } else {
-            0.0
-        };
+        // Early bypass when compression and makeup gain are inactive
+        if self.ratio <= 1.0 && self.makeup_gain.abs() < 1e-6 {
+            return if input.abs() < 1e-15 { 0.0 } else { input };
+        }
+
+        // Update cached attack/release time constants only when parameters change
+        if (self.attack - self.last_attack).abs() > 1e-7 {
+            self.att_coef = Self::calc_coef(self.attack, self.sample_rate);
+            self.last_attack = self.attack;
+        }
+        if (self.release - self.last_release).abs() > 1e-7 {
+            self.rel_coef = Self::calc_coef(self.release, self.sample_rate);
+            self.last_release = self.release;
+        }
 
         // Envelope follower on the sidechain signal (detecting peak)
         let rect = sidechain.abs();
         if rect > self.envelope {
-            self.envelope = att_coef * self.envelope + (1.0 - att_coef) * rect;
+            self.envelope = self.att_coef * self.envelope + (1.0 - self.att_coef) * rect;
         } else {
-            self.envelope = rel_coef * self.envelope + (1.0 - rel_coef) * rect;
+            self.envelope = self.rel_coef * self.envelope + (1.0 - self.rel_coef) * rect;
         }
 
         // Convert envelope amplitude to dB

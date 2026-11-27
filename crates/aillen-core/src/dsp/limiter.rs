@@ -17,6 +17,8 @@ pub struct Limiter {
     // Envelope follower states
     envelope: f32,
     smoothed_gain: f32,
+    last_release_s: f32,
+    release_coef: f32,
 }
 
 impl Limiter {
@@ -24,18 +26,21 @@ impl Limiter {
     pub fn new(sample_rate: f32, lookahead_ms: f32) -> Self {
         let delay_len = ((lookahead_ms / 1000.0) * sample_rate).round() as usize;
         let delay_len = delay_len.max(1); // at least 1 sample lookahead
-        
+        let release_s = 0.05; // 50ms default release
+
         Self {
             sample_rate,
             threshold_gain: 1.0, // no boost by default
             ceiling: 0.99,       // -0.1 dBFS
-            release_s: 0.05,     // 50ms default release
+            release_s,
             delay_buffer_l: vec![0.0; delay_len],
             delay_buffer_r: vec![0.0; delay_len],
             delay_write_ptr: 0,
             delay_len,
             envelope: 0.0,
             smoothed_gain: 1.0,
+            last_release_s: release_s,
+            release_coef: (-1.0 / (release_s * sample_rate)).exp(),
         }
     }
     
@@ -59,7 +64,11 @@ impl Limiter {
         let input_peak = in_l.abs().max(in_r.abs());
         
         // 4. Envelope follower (exponential decay, instant attack)
-        let release_coef = (-1.0 / (self.release_s * self.sample_rate)).exp();
+        if (self.release_s - self.last_release_s).abs() > 1e-7 {
+            self.release_coef = (-1.0 / (self.release_s * self.sample_rate)).exp();
+            self.last_release_s = self.release_s;
+        }
+        let release_coef = self.release_coef;
         
         if input_peak > self.envelope {
             self.envelope = input_peak;
