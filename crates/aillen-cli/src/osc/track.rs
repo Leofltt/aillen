@@ -256,6 +256,36 @@ pub fn parse_track_command(
                 let _ = prod.try_send(AudioMessage::SetTrackChopperMode { track_id, mode });
             }
         }
+        "fx/rings/freq" => {
+            if let Some(freq) = msg.args.get(0).and_then(osc_to_f32) {
+                let _ = prod.try_send(AudioMessage::SetTrackRingsFreq { track_id, freq });
+            }
+        }
+        "fx/rings/structure" => {
+            if let Some(structure) = msg.args.get(0).and_then(osc_to_f32) {
+                let _ = prod.try_send(AudioMessage::SetTrackRingsStructure { track_id, structure });
+            }
+        }
+        "fx/rings/brightness" => {
+            if let Some(brightness) = msg.args.get(0).and_then(osc_to_f32) {
+                let _ = prod.try_send(AudioMessage::SetTrackRingsBrightness { track_id, brightness });
+            }
+        }
+        "fx/rings/damping" => {
+            if let Some(damping) = msg.args.get(0).and_then(osc_to_f32) {
+                let _ = prod.try_send(AudioMessage::SetTrackRingsDamping { track_id, damping });
+            }
+        }
+        "fx/rings/position" => {
+            if let Some(position) = msg.args.get(0).and_then(osc_to_f32) {
+                let _ = prod.try_send(AudioMessage::SetTrackRingsPosition { track_id, position });
+            }
+        }
+        "fx/rings/mix" => {
+            if let Some(mix) = msg.args.get(0).and_then(osc_to_f32) {
+                let _ = prod.try_send(AudioMessage::SetTrackRingsMix { track_id, mix });
+            }
+        }
         // Two-Op specific (Track 0)
         "legato" if track_id == 0 => {
             if let Some(arg) = msg.args.get(0) {

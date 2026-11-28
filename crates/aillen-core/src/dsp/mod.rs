@@ -14,11 +14,13 @@ pub mod wavefolder;
 pub mod bitcrusher;
 pub mod reverb;
 pub mod chopper;
+pub mod rings_resonator;
 
 pub use wavefolder::Wavefolder;
 pub use bitcrusher::Bitcrusher;
 pub use reverb::StereoReverb;
 pub use chopper::{Chopper, ChopperShape, ChopperSyncMode};
+pub use rings_resonator::RingsResonator;
 
 pub use am_ring_mod::{AmRingMod, ModulationSource};
 pub use compressor::Compressor;

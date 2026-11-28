@@ -684,6 +684,30 @@ pub enum AudioMessage {
         track_id: usize,
         mode: i32,
     },
+    SetTrackRingsFreq {
+        track_id: usize,
+        freq: f32,
+    },
+    SetTrackRingsStructure {
+        track_id: usize,
+        structure: f32,
+    },
+    SetTrackRingsBrightness {
+        track_id: usize,
+        brightness: f32,
+    },
+    SetTrackRingsDamping {
+        track_id: usize,
+        damping: f32,
+    },
+    SetTrackRingsPosition {
+        track_id: usize,
+        position: f32,
+    },
+    SetTrackRingsMix {
+        track_id: usize,
+        mix: f32,
+    },
     GlobalPanic,
 }
 
@@ -1473,6 +1497,36 @@ pub fn start_audio_thread(
                              AudioMessage::SetTrackChopperMode { track_id, mode } => {
                                  if track_id < mixer.tracks.len() {
                                      mixer.tracks[track_id].fx_chain.chopper.sync_mode = ChopperSyncMode::from_i32(mode);
+                                 }
+                             }
+                             AudioMessage::SetTrackRingsFreq { track_id, freq } => {
+                                 if track_id < mixer.tracks.len() {
+                                     mixer.tracks[track_id].fx_chain.rings.set_freq(freq);
+                                 }
+                             }
+                             AudioMessage::SetTrackRingsStructure { track_id, structure } => {
+                                 if track_id < mixer.tracks.len() {
+                                     mixer.tracks[track_id].fx_chain.rings.set_structure(structure);
+                                 }
+                             }
+                             AudioMessage::SetTrackRingsBrightness { track_id, brightness } => {
+                                 if track_id < mixer.tracks.len() {
+                                     mixer.tracks[track_id].fx_chain.rings.set_brightness(brightness);
+                                 }
+                             }
+                             AudioMessage::SetTrackRingsDamping { track_id, damping } => {
+                                 if track_id < mixer.tracks.len() {
+                                     mixer.tracks[track_id].fx_chain.rings.set_damping(damping);
+                                 }
+                             }
+                             AudioMessage::SetTrackRingsPosition { track_id, position } => {
+                                 if track_id < mixer.tracks.len() {
+                                     mixer.tracks[track_id].fx_chain.rings.set_position(position);
+                                 }
+                             }
+                             AudioMessage::SetTrackRingsMix { track_id, mix } => {
+                                 if track_id < mixer.tracks.len() {
+                                     mixer.tracks[track_id].fx_chain.rings.set_mix(mix);
                                  }
                              }
                              AudioMessage::ResonatorSetExciterAdsr { track_id, a, d, s, r } => {
