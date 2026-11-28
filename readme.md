@@ -174,14 +174,14 @@ The CLI launches an interactive ASCII Terminal User Interface (TUI) designed for
   - **Top (Rows 0-30)**: Displays active track waveforms (up to 4 track slots in a 2x2 grid) with vertical left/right channel oscilloscope scopes and real-time track OSC command logs.
   - **Bottom-Left (Rows 31-42)**: Displays the master output volume horizontal oscilloscope scope and master-level OSC logs.
   - **Bottom-Right (Rows 31-42)**: Plots a real-time **45° Goniometer / Stereo Vectorscope** ($Y = \text{Mid} = L + R$, $X = \text{Side} = L - R$) displaying phase correlation, stereo field width, and alignment.
-- **LRU Dynamic Display**: Out of the 8 available tracks, only the 4 most recently active tracks (based on audio activity or incoming OSC messages) are displayed. When a track goes inactive for 15 seconds, it is swapped out for a more recently active track.
+- **LRU Dynamic Display**: Out of the 11 available tracks, only the 4 most recently active tracks (based on audio activity or incoming OSC messages) are displayed. When a track goes inactive for 15 seconds, it is swapped out for a more recently active track.
 - **Sticky Slots**: Tracks remember their last preferred slot index (`preferred_slot`) to prevent disorienting jumps when tracks are dynamic swapped.
 
 ---
 
 ## 2. Audio Mixer & Instrument Tracks
 
-The engine supports a stereo Mixer with 9 instrument tracks and one delay return track:
+The engine supports a stereo Mixer with 11 instrument tracks and one delay return track:
 
 - **Track 0**: `TwoOp` (FM Synth)
 - **Track 1**: `Sampler` (Sample playback engine with multi-format support via Symphonia)
@@ -192,6 +192,8 @@ The engine supports a stereo Mixer with 9 instrument tracks and one delay return
 - **Track 6**: `Synth303` (Roland 303-like monophonic/legato bass synth)
 - **Track 7**: `SynthHubass` (Versatile Rave & Bass Synthesizer with detuned unison, filter-bypassed sub-bass, multi-mode filters, drive, LFO, and stereo chorus)
 - **Track 8**: `SwaveSynth` (Monomachine SuperWave 5-saw detuned cluster & 4-voice chord ensemble synth)
+- **Track 9**: `Sampler`
+- **Track 10**: `Sampler`
 - **Return Track (Delay)**: A stereo delay return track (100% wet by default).
 - **Return Track (Reverb)**: A stereo reverb return track (100% wet by default).
 
@@ -283,7 +285,7 @@ Each track features an independent effects chain that can be modulated in real-t
 | :--- | :--- | :--- | :--- |
 | `/track/<id>/note/on` | `ff` | `[f32, f32]` | `[freq, velocity]` Triggers a note. Frequency range: `20.0` to `20000.0` Hz. Velocity range: `0.0` to `1.0`. |
 | `/track/<id>/note/off` | `f` | `[f32]` | `[freq]` Releases a specific frequency, or all notes if no argument is provided. |
-| `/track/<id>/note` | `fff` | `[f32, f32, f32]` | `[freq, duration_ms, velocity]` Plays a timed note (synths 0, 4, 6, 7, 8) or triggers sampler playback (tracks 1, 2, 3, 5) while supplying `duration_ms` to the track's `FxChain` Chopper. Duration range: `1.0` to `10000.0` ms. |
+| `/track/<id>/note` | `fff` | `[f32, f32, f32]` | `[freq, duration_ms, velocity]` Plays a timed note (synths 0, 4, 6, 7, 8) or triggers sampler playback (tracks 1, 2, 3, 5, 9, 10) while supplying `duration_ms` to the track's `FxChain` Chopper. Duration range: `1.0` to `10000.0` ms. |
 
 ---
 

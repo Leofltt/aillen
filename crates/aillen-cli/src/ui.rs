@@ -172,6 +172,8 @@ impl UiData {
                 6 => "303".to_string(),
                 7 => "Hubass".to_string(),
                 8 => "Swave".to_string(),
+                9 => "Sampler".to_string(),
+                10 => "Sampler".to_string(),
                 _ => "".to_string(),
             };
             track_names.push(name);

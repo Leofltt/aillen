@@ -87,7 +87,7 @@ use crate::synth::swave::swave::SwaveSynth;
 
 use crate::dsp::filter::biquad::{BiquadFilter, FilterType};
 
-pub const MAX_TRACKS: usize = 9;
+pub const MAX_TRACKS: usize = 11;
 
 /// The stereo master audio mixer containing all tracks, return tracks, and master volume controls.
 pub struct Mixer {
@@ -119,7 +119,7 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    /// Initializes a new Mixer with Track 0 - 7 set up for the current sample rate.
+    /// Initializes a new Mixer with Track 0 - 10 set up for the current sample rate.
     pub fn new(sample_rate: f32, num_voices: usize) -> Self {
         let mut synth_track = Track::new(Box::new(TwoOpSynth::new(sample_rate, num_voices)), sample_rate);
         let mut sampler_track = Track::new(Box::new(Sampler::new(sample_rate, num_voices)), sample_rate);
@@ -130,6 +130,8 @@ impl Mixer {
         let mut synth303_track = Track::new(Box::new(Synth303::new(sample_rate, 1)), sample_rate);
         let mut hubass_track = Track::new(Box::new(SynthHubass::new(sample_rate, 1)), sample_rate);
         let mut swave_track = Track::new(Box::new(SwaveSynth::new(sample_rate, num_voices)), sample_rate);
+        let mut sampler_track5 = Track::new(Box::new(Sampler::new(sample_rate, num_voices)), sample_rate);
+        let mut sampler_track6 = Track::new(Box::new(Sampler::new(sample_rate, num_voices)), sample_rate);
         
         // Default cross-sidechaining configuration
         synth_track.sidechain_source = None;
@@ -141,6 +143,8 @@ impl Mixer {
         synth303_track.sidechain_source = None;
         hubass_track.sidechain_source = None;
         swave_track.sidechain_source = None;
+        sampler_track5.sidechain_source = None;
+        sampler_track6.sidechain_source = None;
         
 
         let mut return_delay = StereoDelay::new(sample_rate);
@@ -151,7 +155,7 @@ impl Mixer {
         let return_reverb_hp_r = BiquadFilter::new(sample_rate, 120.0, 0.707, FilterType::HighPass);
 
         Self {
-            tracks: vec![synth_track, sampler_track, sampler_track2, sampler_track3, resonator_track, sampler_track4, synth303_track, hubass_track, swave_track],
+            tracks: vec![synth_track, sampler_track, sampler_track2, sampler_track3, resonator_track, sampler_track4, synth303_track, hubass_track, swave_track, sampler_track5, sampler_track6],
             master_volume: 1.0,
 
             master_filter_l: DjFilter::new(sample_rate),
