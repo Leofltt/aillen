@@ -1,26 +1,24 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::io::{stdout, Write};
+use std::io::stdout;
 use std::time::{Instant, Duration};
 use crossterm::{
     cursor, execute,
-    terminal::{self, ClearType},
-    style::Print,
+    terminal::{self, EnterAlternateScreen},
 };
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders};
+use ratatui::{Frame, Terminal};
 
-const UI_WIDTH: usize = 80;
-const UI_HEIGHT: usize = 27; // 14 track rows + 1 border + 12 master/scope rows
 const DISPLAY_SLOTS: usize = 4; // 4 track cells (2 rows x 2 cols), each holding up to 2 tracks
-
-const TRACK_ROWS: usize = 7; // 2 bands of 7 rows each -> rows 0..14
-const MASTER_START_ROW: usize = 15; // Rows 15..26
-
-const MASTER_COLS: usize = 60; // 60 cols for master, 20 cols for scope
-const TRACK_WAVEFORM_COLS: usize = 38; // Horizontal spectrogram width per track
-const MASTER_WAVEFORM_COLS: usize = 58; // Length for master horizontal waveform
+const TRACK_WAVEFORM_COLS: usize = 128; // Horizontal spectrogram history per track
+const MASTER_WAVEFORM_COLS: usize = 128; // Length for master horizontal waveform & spectrum
 const SPEC_FFT_SIZE: usize = 256;
-const SPEC_BANDS: usize = 5;
+const SPEC_BANDS: usize = 10;
 
 const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -67,27 +65,26 @@ fn compute_fft_magnitudes(samples: &[f32; SPEC_FFT_SIZE]) -> [f32; SPEC_FFT_SIZE
     mags
 }
 
-/// Computes 5 log-spaced spectral energy bands (0.0..=1.0) from a 256-sample mono window.
-fn compute_5band_spectrum(samples: &[f32; SPEC_FFT_SIZE]) -> [f32; SPEC_BANDS] {
+/// Computes `SPEC_BANDS` (10) log-spaced spectral energy bands (0.0..=1.0) from a 256-sample mono window.
+fn compute_track_spectrum(samples: &[f32; SPEC_FFT_SIZE]) -> [f32; SPEC_BANDS] {
     let mags = compute_fft_magnitudes(samples);
-
-    // Aggregate magnitudes into 5 log-spaced bands (bass -> highs)
-    let band_ranges: [(usize, usize, f32); SPEC_BANDS] = [
-        (1, 2, 1.0),
-        (3, 6, 1.4),
-        (7, 16, 2.0),
-        (17, 40, 2.8),
-        (41, 127, 3.8),
-    ];
     let mut out = [0.0f32; SPEC_BANDS];
-    for (b_idx, &(lo, hi, tilt)) in band_ranges.iter().enumerate() {
+    let min_bin = 1.0f32;
+    let max_bin = 127.0f32;
+    for b_idx in 0..SPEC_BANDS {
+        let t0 = b_idx as f32 / SPEC_BANDS as f32;
+        let t1 = (b_idx + 1) as f32 / SPEC_BANDS as f32;
+        let lo = (min_bin * (max_bin / min_bin).powf(t0)).floor() as usize;
+        let hi = (min_bin * (max_bin / min_bin).powf(t1)).ceil() as usize;
+        let lo = lo.clamp(1, 127);
+        let hi = hi.clamp(lo, 127);
         let mut sum = 0.0f32;
-        let count = (hi - lo + 1) as f32;
         for bin in lo..=hi {
             sum += mags[bin];
         }
-        let avg_norm = (sum / count) / 64.0;
-        out[b_idx] = (avg_norm * tilt * 4.5).min(1.0).sqrt();
+        let avg_norm = (sum / (hi - lo + 1) as f32) / 64.0;
+        let tilt = 1.0 + t0 * 2.6;
+        out[b_idx] = (avg_norm * tilt * 4.2).min(1.0).sqrt();
     }
     out
 }
@@ -145,6 +142,7 @@ pub struct UiData {
     pub master_l_samples: VecDeque<f32>,
     pub master_r_samples: VecDeque<f32>,
     pub master_spectrum: [f32; MASTER_WAVEFORM_COLS],
+    pub master_waveform: [f32; SPEC_FFT_SIZE],
     pub master_osc_msgs: VecDeque<String>,
     pub master_last_osc_time: Option<Instant>,
     pub dirty: bool,
@@ -209,6 +207,7 @@ impl UiData {
             master_l_samples: VecDeque::from(vec![0.0; MASTER_WAVEFORM_COLS]),
             master_r_samples: VecDeque::from(vec![0.0; MASTER_WAVEFORM_COLS]),
             master_spectrum: [0.0; MASTER_WAVEFORM_COLS],
+            master_waveform: [0.0; SPEC_FFT_SIZE],
             master_osc_msgs: VecDeque::new(),
             master_last_osc_time: None,
             dirty: true, // Render initial frame
@@ -393,16 +392,32 @@ impl UiData {
         let mut changed = false;
         for (idx, &frame) in spectra.iter().enumerate() {
             if idx < self.track_spectra.len() {
+                let mut smoothed = frame;
+                if let Some(&prev) = self.track_spectra[idx].back() {
+                    for b in 0..SPEC_BANDS {
+                        smoothed[b] = frame[b].max(prev[b] * 0.55);
+                        if smoothed[b] < 1e-3 {
+                            smoothed[b] = 0.0;
+                        }
+                    }
+                }
                 if self.track_spectra[idx].len() >= TRACK_WAVEFORM_COLS {
                     self.track_spectra[idx].pop_front();
                 }
-                self.track_spectra[idx].push_back(frame);
-                if frame.iter().any(|&v| v > 1e-3) {
+                self.track_spectra[idx].push_back(smoothed);
+                if smoothed.iter().any(|&v| v > 1e-3) {
                     changed = true;
                 }
             }
         }
         if changed {
+            self.dirty = true;
+        }
+    }
+
+    pub fn push_master_waveform(&mut self, wf: &[f32; SPEC_FFT_SIZE]) {
+        if wf.iter().any(|&s| s.abs() > 1e-4) || self.master_waveform.iter().any(|&s| s.abs() > 1e-4) {
+            self.master_waveform = *wf;
             self.dirty = true;
         }
     }
@@ -611,18 +626,29 @@ impl UiHandle {
             .store(m_mono.to_bits(), Ordering::Relaxed);
     }
 
-    /// Computes 5-band FFT spectra from each track's lock-free ring buffer.
+    /// Computes 10-band FFT spectra from each track's lock-free ring buffer.
     pub fn drain_spectra(&self, out_spectra: &mut [[f32; SPEC_BANDS]]) {
         let count = out_spectra.len().min(self.track_rings.len());
         let mut window = [0.0f32; SPEC_FFT_SIZE];
         for i in 0..count {
             let head = self.track_ring_pos[i].load(Ordering::Relaxed);
             for k in 0..SPEC_FFT_SIZE {
-                let idx = (head.wrapping_sub(SPEC_FFT_SIZE) + k) & (SPEC_FFT_SIZE - 1);
+                let idx = head.wrapping_sub(SPEC_FFT_SIZE).wrapping_add(k) & (SPEC_FFT_SIZE - 1);
                 window[k] = f32::from_bits(self.track_rings[i][idx].load(Ordering::Relaxed));
             }
-            out_spectra[i] = compute_5band_spectrum(&window);
+            out_spectra[i] = compute_track_spectrum(&window);
         }
+    }
+
+    /// Reads the latest 256 mono samples from the Master ring buffer for the oscilloscope.
+    pub fn drain_master_waveform(&self) -> [f32; SPEC_FFT_SIZE] {
+        let mut window = [0.0f32; SPEC_FFT_SIZE];
+        let head = self.master_ring_pos.load(Ordering::Relaxed);
+        for k in 0..SPEC_FFT_SIZE {
+            let idx = head.wrapping_sub(SPEC_FFT_SIZE).wrapping_add(k) & (SPEC_FFT_SIZE - 1);
+            window[k] = f32::from_bits(self.master_ring[idx].load(Ordering::Relaxed));
+        }
+        window
     }
 
     /// Computes 58-column Master frequency spectroscope from the lock-free master ring buffer.
@@ -630,7 +656,7 @@ impl UiHandle {
         let mut window = [0.0f32; SPEC_FFT_SIZE];
         let head = self.master_ring_pos.load(Ordering::Relaxed);
         for k in 0..SPEC_FFT_SIZE {
-            let idx = (head.wrapping_sub(SPEC_FFT_SIZE) + k) & (SPEC_FFT_SIZE - 1);
+            let idx = head.wrapping_sub(SPEC_FFT_SIZE).wrapping_add(k) & (SPEC_FFT_SIZE - 1);
             window[k] = f32::from_bits(self.master_ring[idx].load(Ordering::Relaxed));
         }
         compute_master_spectrum(&window)
@@ -668,23 +694,36 @@ impl UiHandle {
     }
 }
 
-/// Spawns the UI rendering loop thread at ~30 FPS (renders ONLY when dirty).
+/// Spawns the ratatui UI rendering loop thread at ~30 FPS (renders when dirty or resized).
 pub fn start_ui_thread(ui_handle: UiHandle, num_tracks: usize) {
     std::thread::spawn(move || {
-        let mut stdout = stdout();
-        let _ = execute!(stdout, terminal::Clear(ClearType::All), cursor::Hide);
+        let mut out = stdout();
+        let _ = execute!(out, EnterAlternateScreen, cursor::Hide);
+        let backend = CrosstermBackend::new(out);
+        let mut terminal = match Terminal::new(backend) {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        let _ = terminal.clear();
 
         let update_interval = Duration::from_millis(33); // ~30 FPS
         let mut track_peaks_scratch = vec![(0.0f32, 0.0f32); num_tracks];
         let mut track_spectra_scratch = vec![[0.0f32; SPEC_BANDS]; num_tracks];
+        let mut last_size = terminal::size().unwrap_or((80, 27));
+        let mut startup_frames: u32 = 0;
 
         loop {
             std::thread::sleep(update_interval);
+            startup_frames = startup_frames.saturating_add(1);
+            if startup_frames == 10 {
+                let _ = terminal.clear();
+            }
 
             // Drain audio frame peaks & compute FFT spectra into UI state
             let (ml, mr) = ui_handle.drain_peaks(&mut track_peaks_scratch);
             ui_handle.drain_spectra(&mut track_spectra_scratch);
             let master_spec = ui_handle.drain_master_spectrum();
+            let master_wf = ui_handle.drain_master_waveform();
 
             let data_arc = ui_handle.data.clone();
             let mut data_guard = match data_arc.lock() {
@@ -695,383 +734,340 @@ pub fn start_ui_thread(ui_handle: UiHandle, num_tracks: usize) {
             data_guard.push_samples(&track_peaks_scratch, ml, mr);
             data_guard.push_spectra(&track_spectra_scratch);
             data_guard.push_master_spectrum(&master_spec);
-
-            // Check 15-second inactivity timeout for clearing messages
+            data_guard.push_master_waveform(&master_wf);
             data_guard.check_inactivity_timeouts();
 
-            // Only redraw UI if state is dirty (something changed)
+            let cur_size = terminal::size().unwrap_or(last_size);
+            if cur_size != last_size {
+                last_size = cur_size;
+                data_guard.dirty = true;
+            }
+
+            if startup_frames == 10 {
+                data_guard.dirty = true;
+            }
             if !data_guard.dirty {
                 continue;
             }
             data_guard.dirty = false;
 
-            // Prepare 80 cols x UI_HEIGHT rows grid buffer + optional RGB fg color
-            type Rgb = (u8, u8, u8);
-            const MED_GRAY1: Rgb = (0x55, 0x55, 0x55);
-            const MED_GRAY2: Rgb = (0x88, 0x88, 0x88);
-            const LIGHT_GRAY2: Rgb = (0xDC, 0xDC, 0xDC);
-            const LILAC: Rgb = (0xD3, 0xB1, 0xE6);
-            const GRAY_RAMP: [Rgb; 5] = [
-                (0x55, 0x55, 0x55),
-                (0x88, 0x88, 0x88),
-                (0xB4, 0xB4, 0xB4),
-                (0xD8, 0xD8, 0xD8),
-                (0xF0, 0xF0, 0xF0),
-            ];
-            const LILAC_RAMP: [Rgb; 5] = [
-                (0x45, 0x38, 0x5A),
-                (0x8A, 0x7F, 0xA8),
-                (0xB0, 0xA4, 0xCF),
-                (0xCB, 0xB8, 0xE6),
-                (0xD3, 0xB1, 0xE6),
-            ];
-
-            let mut grid = vec![vec![' '; UI_WIDTH]; UI_HEIGHT];
-            let mut color_grid: Vec<Vec<Option<Rgb>>> = vec![vec![None; UI_WIDTH]; UI_HEIGHT];
-
-            // 1. TRACKS SECTION – 2x2 grid showing 4 cells (each holding up to 2 tracks)
-            let tracks_per_row: usize = 2;
-            let display_count = data_guard.display_slots.len().min(DISPLAY_SLOTS);
-            let num_bands = ((display_count + tracks_per_row - 1) / tracks_per_row).max(1);
-            let tracks_bottom_row = num_bands * TRACK_ROWS;
-
-            // Horizontal borders for all bands
-            for b in 0..=num_bands {
-                let r = b * TRACK_ROWS;
-                for c in 0..UI_WIDTH {
-                    grid[r][c] = '─';
-                }
-                if b == 0 {
-                    grid[r][0] = '┌';
-                    grid[r][UI_WIDTH - 1] = '┐';
-                } else {
-                    grid[r][0] = '├';
-                    grid[r][UI_WIDTH - 1] = '┤';
-                }
-            }
-
-            // Outer vertical walls for all track rows
-            for r in 1..tracks_bottom_row {
-                grid[r][0] = '│';
-                grid[r][UI_WIDTH - 1] = '│';
-            }
-
-            // Take a snapshot of which tracks to display in each slot
-            let slots_snapshot: Vec<Vec<usize>> = data_guard.display_slots.iter().take(DISPLAY_SLOTS).cloned().collect();
-
-            // Render each band of tracks
-            let track_width = (UI_WIDTH - 2) / tracks_per_row;
-            for band in 0..num_bands {
-                let row_offset = band * TRACK_ROWS;
-                let band_start = band * tracks_per_row;
-                let band_end = (band_start + tracks_per_row).min(display_count);
-                let band_count = band_end - band_start;
-
-                for slot_in_band in 0..band_count {
-                    let display_slot = band_start + slot_in_band;
-                    let slot_tracks = &slots_snapshot[display_slot];
-                    let left_col = 1 + slot_in_band * track_width;
-                    let right_col = if slot_in_band == tracks_per_row - 1 { UI_WIDTH - 2 } else { left_col + track_width - 1 };
-                    let inner_end_col = if slot_in_band < band_count - 1 { right_col } else { right_col + 1 };
-                    let width = inner_end_col.saturating_sub(left_col);
-
-                    // Draw column separator between tracks in the same band
-                    if slot_in_band < band_count - 1 {
-                        for r in (row_offset + 1)..(row_offset + TRACK_ROWS) {
-                            grid[r][right_col] = '│';
-                        }
-                        grid[row_offset][right_col] = if band == 0 { '┬' } else { '┼' };
-                        grid[row_offset + TRACK_ROWS][right_col] = if band + 1 == num_bands { '┴' } else { '┼' };
-                    }
-
-                    // Header: "Track n : name" or "Track n + m : name1 + name2" with matching track colors
-                    let header_row = row_offset + 1;
-                    let name_for = |t: usize| -> String {
-                        data_guard
-                            .track_names
-                            .get(t)
-                            .filter(|s| !s.is_empty())
-                            .cloned()
-                            .unwrap_or_else(|| format!("T{}", t))
-                    };
-                    let segments: Vec<(String, Rgb)> = match slot_tracks.as_slice() {
-                        [t] => vec![
-                            (format!("Track {}", t), LIGHT_GRAY2),
-                            (" : ".to_string(), MED_GRAY2),
-                            (name_for(*t), LIGHT_GRAY2),
-                        ],
-                        [t1, t2, ..] => vec![
-                            (format!("Track {}", t1), LIGHT_GRAY2),
-                            (" + ".to_string(), MED_GRAY2),
-                            (format!("{}", t2), LILAC),
-                            (" : ".to_string(), MED_GRAY2),
-                            (name_for(*t1), LIGHT_GRAY2),
-                            (" + ".to_string(), MED_GRAY2),
-                            (name_for(*t2), LILAC),
-                        ],
-                        [] => Vec::new(),
-                    };
-                    let total_len: usize = segments.iter().map(|(s, _)| s.chars().count()).sum();
-                    let clipped_len = total_len.min(width);
-                    let mut col_cursor = left_col + (width.saturating_sub(clipped_len)) / 2;
-                    for (seg_str, seg_color) in segments {
-                        for ch in seg_str.chars() {
-                            if col_cursor >= inner_end_col {
-                                break;
-                            }
-                            grid[header_row][col_cursor] = ch;
-                            color_grid[header_row][col_cursor] = Some(seg_color);
-                            col_cursor += 1;
-                        }
-                    }
-
-                    // Horizontal scrolling 5-band FFT spectrogram (bottom = bass, top = highs)
-                    // Track 1 uses grayscale; Track 2 (when paired) uses muted lilac.
-                    let spec_start_row = row_offset + 2;
-                    let spec_rows = (TRACK_ROWS - 2).min(SPEC_BANDS);
-                    let num_s = slot_tracks
-                        .iter()
-                        .filter_map(|&t| data_guard.track_spectra.get(t).map(|q| q.len()))
-                        .min()
-                        .unwrap_or(0)
-                        .min(width);
-                    for col_idx in 0..num_s {
-                        let col = left_col + col_idx;
-                        if col >= inner_end_col { break; }
-                        let mut band_primary = [0.0f32; SPEC_BANDS];
-                        let mut band_secondary = [0.0f32; SPEC_BANDS];
-                        if let Some(&t1) = slot_tracks.first() {
-                            if let Some(q) = data_guard.track_spectra.get(t1) {
-                                let start_idx = q.len().saturating_sub(num_s);
-                                band_primary = q[start_idx + col_idx];
-                            }
-                        }
-                        if let Some(&t2) = slot_tracks.get(1) {
-                            if let Some(q) = data_guard.track_spectra.get(t2) {
-                                let start_idx = q.len().saturating_sub(num_s);
-                                band_secondary = q[start_idx + col_idx];
-                            }
-                        }
-                        for b_idx in 0..spec_rows {
-                            let r = spec_start_row + spec_rows - 1 - b_idx;
-                            let e1 = band_primary[b_idx];
-                            let e2 = band_secondary[b_idx];
-                            let (e, ramp) = if e2 > e1 {
-                                (e2, &LILAC_RAMP)
-                            } else {
-                                (e1, &GRAY_RAMP)
-                            };
-                            let (ch, color) = if e < 0.03 {
-                                (' ', None)
-                            } else if e < 0.16 {
-                                ('·', Some(ramp[0]))
-                            } else if e < 0.35 {
-                                ('░', Some(ramp[1]))
-                            } else if e < 0.58 {
-                                ('▒', Some(ramp[2]))
-                            } else if e < 0.80 {
-                                ('▓', Some(ramp[3]))
-                            } else {
-                                ('█', Some(ramp[4]))
-                            };
-                            grid[r][col] = ch;
-                            color_grid[r][col] = color;
-                        }
-                    }
-                }
-            }
-
-            // 2. MASTER & VECTORSCOPE SECTION (Rows MASTER_START_ROW .. UI_HEIGHT)
-            let master_inner_top = MASTER_START_ROW + 2;
-            let master_inner_bottom = UI_HEIGHT - 2;
-            let master_center_row = MASTER_START_ROW + 6;
-
-            // Top & bottom borders for Master & Vectorscope (Divider at Col 60)
-            for c in 0..UI_WIDTH {
-                grid[MASTER_START_ROW][c] = '─';
-                grid[UI_HEIGHT - 1][c] = '─';
-            }
-            grid[MASTER_START_ROW][0] = '├';
-            grid[MASTER_START_ROW][UI_WIDTH - 1] = '┤';
-            grid[MASTER_START_ROW][MASTER_COLS] = '┬';
-
-            grid[UI_HEIGHT - 1][0] = '└';
-            grid[UI_HEIGHT - 1][UI_WIDTH - 1] = '┘';
-            grid[UI_HEIGHT - 1][MASTER_COLS] = '┴';
-
-            // Outer vertical walls & divider at Col 60
-            for r in (MASTER_START_ROW + 1)..(UI_HEIGHT - 1) {
-                grid[r][0] = '│';
-                grid[r][MASTER_COLS] = '│';
-                grid[r][UI_WIDTH - 1] = '│';
-            }
-
-            // Master Header (Col 0..60)
-            let m_hdr = "MASTER OUTPUT (L+R)";
-            for (j, ch) in m_hdr.chars().enumerate() {
-                if 2 + j < MASTER_COLS {
-                    grid[MASTER_START_ROW + 1][2 + j] = ch;
-                }
-            }
-
-            // Background layer: subtle muted-lilac frequency spectroscope across Master Output
-            let master_spec_rows = master_inner_bottom.saturating_sub(master_inner_top) + 1;
-            let bg_lilac_ramp: [Rgb; 3] = [
-                (0x45, 0x38, 0x5A),
-                (0x6E, 0x5E, 0x88),
-                (0x9D, 0x91, 0xBD),
-            ];
-            for c_idx in 0..MASTER_WAVEFORM_COLS {
-                let col = 1 + c_idx;
-                let e = data_guard.master_spectrum[c_idx];
-                if e < 0.04 {
-                    continue;
-                }
-                let bar_h = (e * master_spec_rows as f32).round() as usize;
-                for r_from_bottom in 0..bar_h.min(master_spec_rows) {
-                    let r = master_inner_bottom - r_from_bottom;
-                    let color = if r_from_bottom < master_spec_rows / 3 {
-                        bg_lilac_ramp[0]
-                    } else if r_from_bottom < (master_spec_rows * 2) / 3 {
-                        bg_lilac_ramp[1]
-                    } else {
-                        bg_lilac_ramp[2]
-                    };
-                    grid[r][col] = if r_from_bottom + 1 == bar_h { '░' } else { '▒' };
-                    color_grid[r][col] = Some(color);
-                }
-            }
-
-            // Single Master horizontal waveform combining (L + R) / 2 (foreground)
-            for c in 1..MASTER_COLS {
-                if grid[master_center_row][c] == ' ' {
-                    grid[master_center_row][c] = '─';
-                    color_grid[master_center_row][c] = Some(MED_GRAY1);
-                }
-            }
-
-            let num_m = data_guard.master_l_samples.len().min(MASTER_WAVEFORM_COLS);
-            for c_idx in 0..num_m {
-                let col = 1 + c_idx;
-                let s_l = data_guard.master_l_samples[c_idx];
-                let s_r = data_guard.master_r_samples[c_idx];
-                let combined = (s_l + s_r) * 0.5;
-
-                // Scale vertical displacement to fill ±4 rows
-                let disp = scale_amplitude(combined, 4.0).round() as i32;
-                let target_row = (master_center_row as i32 - disp)
-                    .clamp(master_inner_top as i32, master_inner_bottom as i32) as usize;
-
-                if disp > 0 {
-                    for r in (target_row..=master_center_row).rev() {
-                        if r == target_row {
-                            grid[r][col] = '•';
-                            color_grid[r][col] = Some(LIGHT_GRAY2);
-                        } else {
-                            grid[r][col] = '│';
-                            color_grid[r][col] = Some(MED_GRAY2);
-                        }
-                    }
-                } else if disp < 0 {
-                    for r in master_center_row..=target_row {
-                        if r == target_row {
-                            grid[r][col] = '•';
-                            color_grid[r][col] = Some(LIGHT_GRAY2);
-                        } else {
-                            grid[r][col] = '│';
-                            color_grid[r][col] = Some(MED_GRAY2);
-                        }
-                    }
-                } else if grid[master_center_row][col] == ' ' {
-                    grid[master_center_row][col] = '─';
-                    color_grid[master_center_row][col] = Some(MED_GRAY1);
-                }
-            }
-
-            // Master recent OSC messages printed line-by-line on newlines
-            for (i, line) in data_guard.master_osc_msgs.iter().enumerate().take(4) {
-                let r = master_inner_top + i;
-                let display_text = if line.len() > MASTER_COLS - 2 { &line[..MASTER_COLS - 2] } else { line };
-                for (j, ch) in display_text.chars().enumerate() {
-                    grid[r][2 + j] = ch;
-                }
-            }
-
-            // 3. Bottom-Right XY Vectorscope / Goniometer (Cols 60..80)
-            let v_hdr = "L x R Scope";
-            let v_start = MASTER_COLS + 1 + (20 - 1 - v_hdr.len()) / 2;
-            for (j, ch) in v_hdr.chars().enumerate() {
-                if v_start + j < UI_WIDTH - 1 {
-                    grid[MASTER_START_ROW + 1][v_start + j] = ch;
-                }
-            }
-
-            // Vectorscope Center Axes
-            let vec_center_col = 70;
-            let vec_center_row = master_center_row;
-            for r in master_inner_top..=master_inner_bottom {
-                grid[r][vec_center_col] = '│';
-            }
-            for c in (MASTER_COLS + 1)..(UI_WIDTH - 1) {
-                grid[vec_center_row][c] = '─';
-            }
-            grid[vec_center_row][vec_center_col] = '┼';
-
-            // 45° Goniometer / Stereo Vectorscope:
-            let s_len = data_guard.master_l_samples.len();
-            for i in 0..s_len {
-                let l = data_guard.master_l_samples[i];
-                let r = data_guard.master_r_samples[i];
-
-                if l.abs() < 1e-4 && r.abs() < 1e-4 {
-                    continue;
-                }
-
-                let side = (l - r) * 0.70710678;
-                let mid = (l + r) * 0.70710678;
-
-                let scaled_side = scale_amplitude(side, 8.5);
-                let scaled_mid = scale_amplitude(mid, 3.5);
-
-                // X maps Side -> cols [61, 78] (center 70)
-                let x_col = (vec_center_col as f32 + scaled_side).round().clamp(61.0, 78.0) as usize;
-                // Y maps Mid -> upward positive
-                let y_row = (vec_center_row as f32 - scaled_mid)
-                    .round()
-                    .clamp(master_inner_top as f32, master_inner_bottom as f32) as usize;
-
-                grid[y_row][x_col] = '*';
-            }
-
-            // Render 80 cols x UI_HEIGHT rows without trailing newline on last row (prevents terminal scroll)
-            let mut output_str = String::with_capacity(UI_WIDTH * UI_HEIGHT + 512);
-            let mut active_color: Option<Rgb> = None;
-            for r in 0..UI_HEIGHT {
-                for c in 0..UI_WIDTH {
-                    let g = color_grid[r][c];
-                    if g != active_color {
-                        match g {
-                            Some((cr, cg, cb)) => {
-                                use std::fmt::Write as _;
-                                let _ = write!(output_str, "\x1b[38;2;{};{};{}m", cr, cg, cb);
-                            }
-                            None => output_str.push_str("\x1b[0m"),
-                        }
-                        active_color = g;
-                    }
-                    output_str.push(grid[r][c]);
-                }
-                if active_color.is_some() {
-                    output_str.push_str("\x1b[0m");
-                    active_color = None;
-                }
-                if r < UI_HEIGHT - 1 {
-                    output_str.push('\n');
-                }
-            }
-
-            let _ = execute!(stdout, cursor::MoveTo(0, 0), Print(output_str), cursor::MoveTo(0, UI_HEIGHT as u16));
-            let _ = stdout.flush();
+            let _ = terminal.draw(|frame| render_ui(frame, &data_guard));
         }
     });
+}
+
+fn render_ui(frame: &mut Frame, data: &UiData) {
+    use ratatui::style::Color;
+
+    const MED_GRAY1: Color = Color::Rgb(0x55, 0x55, 0x55);
+    const MED_GRAY2: Color = Color::Rgb(0x88, 0x88, 0x88);
+    const LIGHT_GRAY1: Color = Color::Rgb(0xC0, 0xC0, 0xC0);
+    const LIGHT_GRAY2: Color = Color::Rgb(0xDC, 0xDC, 0xDC);
+    const LILAC: Color = Color::Rgb(0xD3, 0xB1, 0xE6);
+    const GRAY_RAMP: [Color; 5] = [
+        Color::Rgb(0x55, 0x55, 0x55),
+        Color::Rgb(0x88, 0x88, 0x88),
+        Color::Rgb(0xB4, 0xB4, 0xB4),
+        Color::Rgb(0xD8, 0xD8, 0xD8),
+        Color::Rgb(0xF0, 0xF0, 0xF0),
+    ];
+    const LILAC_RAMP: [Color; 5] = [
+        Color::Rgb(0x45, 0x38, 0x5A),
+        Color::Rgb(0x8A, 0x7F, 0xA8),
+        Color::Rgb(0xB0, 0xA4, 0xCF),
+        Color::Rgb(0xCB, 0xB8, 0xE6),
+        Color::Rgb(0xD3, 0xB1, 0xE6),
+    ];
+    const BG_LILAC_RAMP: [Color; 3] = [
+        Color::Rgb(0x45, 0x38, 0x5A),
+        Color::Rgb(0x6E, 0x5E, 0x88),
+        Color::Rgb(0x9D, 0x91, 0xBD),
+    ];
+
+    let root = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(frame.area());
+
+    // 1. TRACKS SECTION — 2x2 grid of 4 cells (up to 2 tracks per cell)
+    let track_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(root[0]);
+
+    let mut slot_areas = Vec::with_capacity(DISPLAY_SLOTS);
+    for row_area in track_rows.iter() {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(*row_area);
+        slot_areas.push(cols[0]);
+        slot_areas.push(cols[1]);
+    }
+
+    for (slot_idx, &area) in slot_areas.iter().enumerate() {
+        let slot_tracks = data.display_slots.get(slot_idx).map(Vec::as_slice).unwrap_or(&[]);
+        let name_for = |t: usize| -> String {
+            data.track_names
+                .get(t)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("T{}", t))
+        };
+
+        let title_spans: Vec<Span> = match slot_tracks {
+            [t] => vec![
+                Span::styled(format!(" Track {}", t), Style::default().fg(LIGHT_GRAY2)),
+                Span::styled(" : ", Style::default().fg(MED_GRAY2)),
+                Span::styled(format!("{} ", name_for(*t)), Style::default().fg(LIGHT_GRAY2)),
+            ],
+            [t1, t2, ..] => vec![
+                Span::styled(format!(" Track {}", t1), Style::default().fg(LIGHT_GRAY2)),
+                Span::styled(" + ", Style::default().fg(MED_GRAY2)),
+                Span::styled(format!("{}", t2), Style::default().fg(LILAC)),
+                Span::styled(" : ", Style::default().fg(MED_GRAY2)),
+                Span::styled(name_for(*t1), Style::default().fg(LIGHT_GRAY2)),
+                Span::styled(" + ", Style::default().fg(MED_GRAY2)),
+                Span::styled(format!("{} ", name_for(*t2)), Style::default().fg(LILAC)),
+            ],
+            [] => vec![Span::raw(" ")],
+        };
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(MED_GRAY1))
+            .title(Line::from(title_spans));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        if inner.width == 0 || inner.height == 0 || slot_tracks.is_empty() {
+            continue;
+        }
+
+        let spec_rows = inner.height as usize;
+        let width = inner.width as usize;
+        let num_s = slot_tracks
+            .iter()
+            .filter_map(|&t| data.track_spectra.get(t).map(|q| q.len()))
+            .min()
+            .unwrap_or(0)
+            .min(width);
+        let buf = frame.buffer_mut();
+
+        for col_idx in 0..num_s {
+            let x = inner.x + col_idx as u16;
+            let mut band_primary = [0.0f32; SPEC_BANDS];
+            let mut band_secondary = [0.0f32; SPEC_BANDS];
+            if let Some(&t1) = slot_tracks.first() {
+                if let Some(q) = data.track_spectra.get(t1) {
+                    let start_idx = q.len().saturating_sub(num_s);
+                    band_primary = q[start_idx + col_idx];
+                }
+            }
+            if let Some(&t2) = slot_tracks.get(1) {
+                if let Some(q) = data.track_spectra.get(t2) {
+                    let start_idx = q.len().saturating_sub(num_s);
+                    band_secondary = q[start_idx + col_idx];
+                }
+            }
+
+            for r_from_bottom in 0..spec_rows {
+                let b_idx = (r_from_bottom * SPEC_BANDS) / spec_rows.max(1);
+                let y = inner.y + (spec_rows - 1 - r_from_bottom) as u16;
+                let e1 = band_primary[b_idx];
+                let e2 = band_secondary[b_idx];
+                let (e, ramp) = if e2 > e1 {
+                    (e2, &LILAC_RAMP)
+                } else {
+                    (e1, &GRAY_RAMP)
+                };
+                let (sym, fg) = if e < 0.03 {
+                    (" ", Color::Reset)
+                } else if e < 0.16 {
+                    ("·", ramp[0])
+                } else if e < 0.35 {
+                    ("░", ramp[1])
+                } else if e < 0.58 {
+                    ("▒", ramp[2])
+                } else if e < 0.80 {
+                    ("▓", ramp[3])
+                } else {
+                    ("█", ramp[4])
+                };
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_symbol(sym);
+                    cell.set_style(Style::default().fg(fg));
+                }
+            }
+        }
+    }
+
+    // 2. MASTER & VECTORSCOPE SECTION
+    let bottom = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(75), Constraint::Percentage(25)])
+        .split(root[1]);
+
+    // 2a. Master Output (spectroscope background + waveform foreground + OSC log)
+    let master_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(MED_GRAY1))
+        .title(" MASTER OUTPUT (L+R) ");
+    let m_inner = master_block.inner(bottom[0]);
+    frame.render_widget(master_block, bottom[0]);
+
+    if m_inner.width > 0 && m_inner.height > 0 {
+        let buf = frame.buffer_mut();
+        let m_rows = m_inner.height as usize;
+        let m_cols = m_inner.width as usize;
+
+        // Background: muted-lilac log-spaced spectroscope
+        for c in 0..m_cols {
+            let spec_idx = (c * MASTER_WAVEFORM_COLS) / m_cols.max(1);
+            let e = data.master_spectrum[spec_idx.min(MASTER_WAVEFORM_COLS - 1)];
+            if e < 0.04 {
+                continue;
+            }
+            let bar_h = (e * m_rows as f32).round() as usize;
+            let x = m_inner.x + c as u16;
+            for r_from_bottom in 0..bar_h.min(m_rows) {
+                let y = m_inner.y + (m_rows - 1 - r_from_bottom) as u16;
+                let color = if r_from_bottom < m_rows / 3 {
+                    BG_LILAC_RAMP[0]
+                } else if r_from_bottom < (m_rows * 2) / 3 {
+                    BG_LILAC_RAMP[1]
+                } else {
+                    BG_LILAC_RAMP[2]
+                };
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_symbol(if r_from_bottom + 1 == bar_h { "░" } else { "▒" });
+                    cell.set_style(Style::default().fg(color));
+                }
+            }
+        }
+
+        // Foreground: 2x vertical sub-cell oscilloscope trace with rising zero-crossing trigger
+        let sub_rows = m_rows * 2;
+        let center_sub = m_rows as f32;
+        let max_sub_disp = (m_rows as f32 - 0.5).max(1.0);
+        let wf = &data.master_waveform;
+        let mut trigger = 0usize;
+        for i in 1..(SPEC_FFT_SIZE / 2) {
+            if wf[i - 1] <= 0.0 && wf[i] > 0.0 {
+                trigger = i;
+                break;
+            }
+        }
+        let avail = SPEC_FFT_SIZE - trigger;
+        let mut prev_sub: Option<usize> = None;
+
+        for c in 0..m_cols {
+            let x = m_inner.x + c as u16;
+            let s_idx = trigger + (c * avail) / m_cols.max(1);
+            let sample = wf[s_idx.min(SPEC_FFT_SIZE - 1)];
+            let disp = scale_amplitude(sample, max_sub_disp);
+            let sub_y = (center_sub - disp)
+                .round()
+                .clamp(0.0, (sub_rows - 1) as f32) as usize;
+
+            let (min_sub, max_sub) = match prev_sub {
+                Some(p) => (p.min(sub_y), p.max(sub_y)),
+                None => (sub_y, sub_y),
+            };
+            prev_sub = Some(sub_y);
+
+            let row_start = min_sub / 2;
+            let row_end = max_sub / 2;
+            for r in row_start..=row_end {
+                let y = m_inner.y + r as u16;
+                let top_sub = r * 2;
+                let bot_sub = r * 2 + 1;
+                let top_on = top_sub >= min_sub && top_sub <= max_sub;
+                let bot_on = bot_sub >= min_sub && bot_sub <= max_sub;
+                let is_sample_row = r == sub_y / 2;
+
+                let (sym, fg) = if sample.abs() < 1e-4 && min_sub == max_sub {
+                    ("─", MED_GRAY1)
+                } else if top_on && bot_on {
+                    ("│", if is_sample_row { LIGHT_GRAY1 } else { MED_GRAY2 })
+                } else if top_on {
+                    ("▀", LIGHT_GRAY1)
+                } else {
+                    ("▄", LIGHT_GRAY1)
+                };
+
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    if !(sym == "─" && cell.symbol() != " ") {
+                        cell.set_symbol(sym);
+                        cell.set_style(Style::default().fg(fg));
+                    }
+                }
+            }
+        }
+
+        // Master recent OSC messages
+        for (i, line) in data.master_osc_msgs.iter().enumerate().take(4.min(m_rows)) {
+            let y = m_inner.y + i as u16;
+            for (j, ch) in line.chars().take(m_cols.saturating_sub(1)).enumerate() {
+                if let Some(cell) = buf.cell_mut((m_inner.x + 1 + j as u16, y)) {
+                    let mut tmp = [0u8; 4];
+                    cell.set_symbol(ch.encode_utf8(&mut tmp));
+                    cell.set_style(Style::default().fg(LIGHT_GRAY2));
+                }
+            }
+        }
+    }
+
+    // 2b. L x R Scope (45° Goniometer)
+    let scope_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(MED_GRAY1))
+        .title(" L x R Scope ");
+    let s_inner = scope_block.inner(bottom[1]);
+    frame.render_widget(scope_block, bottom[1]);
+
+    if s_inner.width > 0 && s_inner.height > 0 {
+        let buf = frame.buffer_mut();
+        let s_rows = s_inner.height as usize;
+        let s_cols = s_inner.width as usize;
+        let cx = s_cols / 2;
+        let cy = s_rows / 2;
+
+        for r in 0..s_rows {
+            if let Some(cell) = buf.cell_mut((s_inner.x + cx as u16, s_inner.y + r as u16)) {
+                cell.set_symbol("│");
+                cell.set_style(Style::default().fg(MED_GRAY1));
+            }
+        }
+        for c in 0..s_cols {
+            if let Some(cell) = buf.cell_mut((s_inner.x + c as u16, s_inner.y + cy as u16)) {
+                cell.set_symbol(if c == cx { "┼" } else { "─" });
+                cell.set_style(Style::default().fg(MED_GRAY1));
+            }
+        }
+
+        let max_x = (cx as f32 - 0.5).max(1.0);
+        let max_y = (cy as f32 - 0.5).max(1.0);
+        let s_len = data.master_l_samples.len();
+        for i in 0..s_len {
+            let l = data.master_l_samples[i];
+            let r = data.master_r_samples[i];
+            if l.abs() < 1e-4 && r.abs() < 1e-4 {
+                continue;
+            }
+            let side = (l - r) * 0.70710678;
+            let mid = (l + r) * 0.70710678;
+            let x_col = (cx as f32 + scale_amplitude(side, max_x))
+                .round()
+                .clamp(0.0, (s_cols - 1) as f32) as u16;
+            let y_row = (cy as f32 - scale_amplitude(mid, max_y))
+                .round()
+                .clamp(0.0, (s_rows - 1) as f32) as u16;
+
+            if let Some(cell) = buf.cell_mut((s_inner.x + x_col, s_inner.y + y_row)) {
+                cell.set_symbol("*");
+                cell.set_style(Style::default().fg(LIGHT_GRAY2));
+            }
+        }
+    }
 }
